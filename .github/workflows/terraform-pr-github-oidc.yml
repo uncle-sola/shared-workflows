@@ -1,0 +1,161 @@
+name: Terraform CI/CD (OIDC)
+
+# Checks a pull request's Terraform (fmt, validate, plan, tfsec, Checkov, AI review), signing in
+# to Azure with a federated credential (OpenID Connect) instead of a client secret. Same inputs and
+# behaviour as terraform-pr-github.yml, which stays as it is for repos that still use secrets.
+#
+# Each GitHub environment the jobs run in (environment and plan-environment) needs:
+#   - variables AZURE_CLIENT_ID, AZURE_TENANT_ID and AZURE_SUBSCRIPTION_ID (IDs, not secrets);
+#   - a federated credential on that app registration with issuer
+#     https://token.actions.githubusercontent.com, audience api://AzureADTokenExchange and subject
+#     repo:<owner>@<owner id>/<repo>@<repo id>:environment:<environment>. GitHub puts the immutable
+#     owner and repo IDs in the subject; the plain repo:<owner>/<repo> form fails with AADSTS700213.
+# The calling job must grant id-token: write. State is read and written with Entra ID (no storage
+# account keys), so the identity needs Storage Blob Data Contributor on the state and plan containers.
+
+on:
+  workflow_call:
+    inputs:
+      working-dir:
+        description: Directory containing the Terraform code
+        type: string
+        default: ./terraform
+      python-version:
+        description: Python version used for the AI review
+        type: string
+        default: "3.12"
+      ai-review-script:
+        description: Path (in the calling repo) to the AI review script. The step is skipped if the file does not exist.
+        type: string
+        default: ai/review_runner.py
+      generate-readme:
+        description: Generate Terraform docs into the README and push them back
+        type: boolean
+        default: true
+      environment:
+        description: Environment name passed to Terraform as TF_VAR_environment (also the GitHub environment unless plan-environment is set)
+        type: string
+        required: true
+      plan-environment:
+        description: GitHub environment the job runs in, e.g. one with the same secrets but no required reviewers. Defaults to environment.
+        type: string
+        default: ""
+      state-key:
+        description: State file name. Defaults to tf/<repo name>.tfstate
+        type: string
+        default: ""
+    secrets:
+      CLAUDE_API_KEY:
+        description: Claude API key used by the AI review
+        required: false
+
+permissions:
+  contents: read
+  pull-requests: write
+  id-token: write  # For the OIDC token Azure exchanges for an access token
+
+jobs:
+
+  update-readme:
+    if: ${{ inputs.generate-readme }}
+    permissions:
+      contents: write
+    uses: uncle-sola/shared-workflows/.github/workflows/automate-readme.yml@main
+    with:
+      working-dir: ${{ inputs.working-dir }}
+
+  terraform:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.plan-environment || inputs.environment }}
+    env:
+      TF_VAR_environment: ${{ inputs.environment }}
+      # Azure credentials are needed by init (to reach the state backend) as well as by plan
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      ARM_USE_OIDC: "true"     # Provider and backend sign in with the job's GitHub OIDC token
+      ARM_USE_AZUREAD: "true"  # Backend reads and writes state with Entra ID, not storage account keys
+
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-dir }}
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+
+      - name: Terraform Format Check
+        run: terraform fmt -check
+
+      - name: Terraform Init
+        env:
+          # From the variables set on the job's GitHub environment; no STATE_STORAGE_ACCOUNT means no azurerm backend
+          STATE_RESOURCE_GROUP: ${{ vars.STATE_RESOURCE_GROUP }}
+          STATE_STORAGE_ACCOUNT: ${{ vars.STATE_STORAGE_ACCOUNT }}
+          STATE_CONTAINER: ${{ vars.STATE_CONTAINER || 'tfstates' }}
+          STATE_KEY: ${{ inputs.state-key || format('tf/{0}.tfstate', github.event.repository.name) }}
+        run: |
+          if [ -n "$STATE_STORAGE_ACCOUNT" ]; then
+            echo "Using azurerm backend: $STATE_STORAGE_ACCOUNT/$STATE_CONTAINER/$STATE_KEY"
+            terraform init -input=false \
+              -backend-config="resource_group_name=$STATE_RESOURCE_GROUP" \
+              -backend-config="storage_account_name=$STATE_STORAGE_ACCOUNT" \
+              -backend-config="container_name=$STATE_CONTAINER" \
+              -backend-config="key=$STATE_KEY"
+          else
+            terraform init -input=false
+          fi
+
+      - name: Terraform Validate
+        run: terraform validate
+
+      - name: Terraform Plan
+        run: terraform plan -input=false -no-color -out=tfplan
+
+      - name: Install tfsec
+        run: |
+          curl -s https://raw.githubusercontent.com/aquasecurity/tfsec/master/scripts/install_linux.sh | bash
+
+      - name: Run tfsec
+        run: tfsec .
+
+      - name: Run Checkov
+        uses: bridgecrewio/checkov-action@master
+        with:
+          directory: ${{ inputs.working-dir }}
+          framework: terraform
+
+      - name: Check for AI Review Script
+        id: ai-script
+        run: |
+          if [ -f "${{ inputs.ai-review-script }}" ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "AI review script '${{ inputs.ai-review-script }}' not found, skipping AI review."
+          fi
+        working-directory: .
+
+      - name: Setup Python
+        if: steps.ai-script.outputs.exists == 'true'
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - name: Install Python Dependencies
+        if: steps.ai-script.outputs.exists == 'true'
+        run: pip install requests
+        working-directory: .
+
+      - name: Run AI Review
+        if: steps.ai-script.outputs.exists == 'true'
+        env:
+          CLAUDE_API_KEY: ${{ secrets.CLAUDE_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: python ${{ inputs.ai-review-script }}
+        working-directory: .
