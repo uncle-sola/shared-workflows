@@ -1,0 +1,59 @@
+name: Terraform Module Tests
+
+# Tests a reusable Terraform module repo: formatting, validation of the module and its examples, and
+# the plan tests in tests/plan.tftest.hcl, which every module must have. The plan tests use a mocked
+# provider, so nothing here signs in to Azure or creates anything.
+
+on:
+  workflow_call:
+    inputs:
+      examples-dir:
+        description: Directory whose subdirectories are example configurations to validate
+        type: string
+        default: examples
+
+permissions:
+  contents: read
+
+jobs:
+
+  plan-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_wrapper: false
+
+      - name: Check the Plan Tests Exist
+        run: |
+          if [ ! -f tests/plan.tftest.hcl ]; then
+            echo "::error::tests/plan.tftest.hcl is missing. Every module needs plan tests."
+            exit 1
+          fi
+
+      - name: Terraform Format Check
+        run: terraform fmt -check -recursive
+
+      - name: Terraform Init
+        run: terraform init -input=false -backend=false
+
+      - name: Terraform Validate
+        run: terraform validate
+
+      - name: Validate Examples
+        env:
+          EXAMPLES_DIR: ${{ inputs.examples-dir }}
+        run: |
+          for example in "$EXAMPLES_DIR"/*/; do
+            [ -d "$example" ] || continue
+            echo "== $example"
+            terraform -chdir="$example" init -input=false -backend=false
+            terraform -chdir="$example" validate
+          done
+
+      - name: Run Plan Tests
+        run: terraform test -filter=tests/plan.tftest.hcl
