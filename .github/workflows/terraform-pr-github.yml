@@ -113,8 +113,17 @@ jobs:
         run: terraform plan -input=false -no-color -out=tfplan
 
       - name: Install tfsec
+        env:
+          TFSEC_VERSION: v1.28.14
+          TFSEC_SHA256: a32d0799bbefababaa4fcd814da9f4d251cd932789590b99d1d5fcb89ace6f68
         run: |
-          curl -s https://raw.githubusercontent.com/aquasecurity/tfsec/master/scripts/install_linux.sh | bash
+          # Pinned and checked, because tfsec's own install script sometimes can't find the latest version
+          mkdir -p "$RUNNER_TEMP/tfsec"
+          curl --silent --show-error --fail --location --retry 3 --output "$RUNNER_TEMP/tfsec/tfsec" \
+            "https://github.com/aquasecurity/tfsec/releases/download/$TFSEC_VERSION/tfsec-linux-amd64"
+          echo "$TFSEC_SHA256  $RUNNER_TEMP/tfsec/tfsec" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/tfsec/tfsec"
+          echo "$RUNNER_TEMP/tfsec" >> "$GITHUB_PATH"
 
       - name: Run tfsec
         run: tfsec .
