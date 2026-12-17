@@ -40,6 +40,13 @@ on:
         description: Project name used in the plan file name (plan_<name>_<run id>_<attempt>.tfplan). Defaults to the repo name.
         type: string
         default: ""
+      lock-timeout:
+        description: >-
+          How long plan and apply wait for the state lock when another run holds it (for example a
+          pull request's plan check), as a Terraform duration such as 10m. Defaults to 0s, which
+          fails at once, as Terraform does by default.
+        type: string
+        default: 0s
 
 permissions:
   contents: read
@@ -56,6 +63,7 @@ env:
   TF_VAR_environment: ${{ inputs.environment }}
   STATE_KEY: ${{ inputs.state-key || format('tf/{0}.tfstate', github.event.repository.name) }}
   PLAN_CONTAINER: ${{ inputs.plan-container }}
+  LOCK_TIMEOUT: ${{ inputs.lock-timeout }}
 
 jobs:
 
@@ -107,7 +115,7 @@ jobs:
         run: |
           # -detailed-exitcode: 0 = no changes, 1 = error, 2 = changes to apply
           set +e
-          terraform plan -input=false -no-color -detailed-exitcode -out=tfplan
+          terraform plan -input=false -no-color -detailed-exitcode -lock-timeout="$LOCK_TIMEOUT" -out=tfplan
           code=$?
           set -e
           if [ "$code" -eq 1 ]; then exit 1; fi
@@ -192,4 +200,4 @@ jobs:
             --file tfplan
 
       - name: Terraform Apply
-        run: terraform apply -input=false -no-color tfplan
+        run: terraform apply -input=false -no-color -lock-timeout="$LOCK_TIMEOUT" tfplan
