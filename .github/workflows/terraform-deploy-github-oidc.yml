@@ -126,6 +126,25 @@ jobs:
             echo "No changes to apply."
           fi
 
+      - name: Show Outputs
+        if: steps.plan.outputs.has-changes == 'false'
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          # The outputs, such as hosts-file lines, on the run's summary page. Sensitive ones by name only
+          terraform output -json | jq -r --arg env "$ENVIRONMENT" '
+            "## Terraform outputs (\($env))", "",
+            (if length == 0 then "No outputs." else
+              (to_entries[] |
+                if .value.sensitive then "**\(.key)**: sensitive, not shown", ""
+                else "**\(.key)**", "", "```",
+                  (.value.value | if type == "string" then .
+                                  elif type == "array" and all(.[]; type == "string") then join("\n")
+                                  else tojson end),
+                  "```", ""
+                end)
+            end)' >> "$GITHUB_STEP_SUMMARY"
+
       - name: Azure Login
         if: steps.plan.outputs.has-changes == 'true'
         uses: azure/login@v3.1.0
@@ -171,6 +190,8 @@ jobs:
 
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_wrapper: false  # So terraform output -json is plain JSON
 
       - name: Terraform Init
         run: |
@@ -201,3 +222,22 @@ jobs:
 
       - name: Terraform Apply
         run: terraform apply -input=false -no-color -lock-timeout="$LOCK_TIMEOUT" tfplan
+
+      - name: Show Outputs
+        if: success()
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          # The outputs, such as hosts-file lines, on the run's summary page. Sensitive ones by name only
+          terraform output -json | jq -r --arg env "$ENVIRONMENT" '
+            "## Terraform outputs (\($env))", "",
+            (if length == 0 then "No outputs." else
+              (to_entries[] |
+                if .value.sensitive then "**\(.key)**: sensitive, not shown", ""
+                else "**\(.key)**", "", "```",
+                  (.value.value | if type == "string" then .
+                                  elif type == "array" and all(.[]; type == "string") then join("\n")
+                                  else tojson end),
+                  "```", ""
+                end)
+            end)' >> "$GITHUB_STEP_SUMMARY"
