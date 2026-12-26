@@ -68,7 +68,7 @@ env:
 jobs:
 
   plan:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
     environment: ${{ inputs.plan-environment || inputs.environment }}
 
     env:
@@ -166,7 +166,7 @@ jobs:
   apply:
     needs: plan
     if: needs.plan.outputs.has-changes == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
     environment: ${{ inputs.environment }}
 
     env:
