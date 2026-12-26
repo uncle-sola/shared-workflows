@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   generate-docs-job:
-    runs-on: ubuntu-latest  # Run the workflow on an Ubuntu runner
+    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
 
     steps:
       - uses: actions/checkout@v7  # Checkout the repository code

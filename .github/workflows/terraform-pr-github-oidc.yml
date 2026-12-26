@@ -65,7 +65,7 @@ jobs:
       working-dir: ${{ inputs.working-dir }}
 
   terraform:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
     environment: ${{ inputs.plan-environment || inputs.environment }}
     env:
       TF_VAR_environment: ${{ inputs.environment }}
